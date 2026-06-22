@@ -1,93 +1,84 @@
-# Gan Progression
+# gan-progression
 
-GAN progression from DCGAN to StyleGAN2 with training stability improvements
+A small, working DCGAN that you can train on tiny images, with a couple of
+building blocks from StyleGAN bolted on so you can see how the architecture
+progresses from the plain convolutional generator toward a style based one.
+Everything runs on CPU in a couple of seconds, so the focus is on correct
+plumbing and a stable training loop rather than producing pretty pictures.
 
-`gan` `generative-models` `stylegan` `dcgan` `pytorch`
+## What is in here
 
-## Overview
+The generator is a standard DCGAN stack of transposed convolutions that
+projects a latent vector up to a square image (16, 32, or 64 pixels) and ends
+in a tanh so outputs live in the range minus one to one. On top of that base
+there are two optional pieces taken from StyleGAN:
 
-This repository implements a complete pipeline for **gan progression**, covering
-data preprocessing, model training, evaluation, and deployment.
+* A **mapping network**, a small MLP that turns the input latent z into an
+  intermediate latent w. It normalizes z onto the unit hypersphere first, the
+  same trick StyleGAN uses, and keeps the dimension the same so w drops
+  straight into the synthesis path.
+* **Noise injection**, a per channel learned scale applied to fresh Gaussian
+  noise that gets added to each feature map. The scale starts at zero, so a
+  freshly built generator behaves exactly like the plain DCGAN and only learns
+  to use noise if it helps.
 
-## Features
+Both pieces are toggled with `use_mapping` and `use_noise`, which makes it easy
+to compare the plain DCGAN against the style flavored variant.
 
-- Clean, modular PyTorch implementation
-- Reproducible experiments with MLflow tracking
-- Comprehensive evaluation with standard benchmarks
-- ONNX export for production deployment
-- Detailed documentation and usage examples
+The discriminator mirrors the generator with strided convolutions down to a
+single logit per image, and the training step uses the non saturating GAN loss
+with binary cross entropy on logits.
 
-## Installation
+## Layout
 
-```bash
-git clone https://github.com/YOUR_USERNAME/gan-progression.git
-cd gan-progression
-pip install -r requirements.txt
+```
+src/
+  models.py   Generator, Discriminator, MappingNetwork, NoiseInjection
+  train.py    gan_step, weights_init, make_models
+  data.py     make_synthetic_batch (tiny blob images in [-1, 1])
+tests/
+  test_models.py   shape and behavior checks for the modules
+  test_train.py    one training step plus loss reduction checks
 ```
 
-## Quick Start
+## Running the tests
+
+```
+python -m pytest tests/ -q
+```
+
+The suite is property based. It checks that the generator emits the target
+image shape across sizes and channel counts, that outputs stay in the tanh
+range, that noise injection is the identity at initialization, and that one
+discriminator update and one generator update each reduce their own loss on a
+fixed tiny batch. On the development machine all fourteen tests pass in about
+two seconds on CPU.
+
+## A quick training loop
 
 ```python
-from src.model import Model
-from src.trainer import Trainer
-from src.config import Config
+import torch
+from src.train import make_models, gan_step
+from src.data import make_synthetic_batch
 
-config = Config.from_yaml("configs/default.yaml")
-model = Model(config)
-trainer = Trainer(model, config)
-trainer.train()
+g, d = make_models(latent_dim=64, img_channels=1, img_size=32)
+opt_g = torch.optim.Adam(g.parameters(), lr=2e-4, betas=(0.5, 0.999))
+opt_d = torch.optim.Adam(d.parameters(), lr=2e-4, betas=(0.5, 0.999))
+
+for step in range(200):
+    real = make_synthetic_batch(32, img_channels=1, img_size=32)
+    losses = gan_step(g, d, real, opt_g, opt_d, latent_dim=64)
+    if step % 20 == 0:
+        print(step, losses.d_loss, losses.g_loss)
 ```
 
-## Project Structure
+The synthetic data is a set of centred bright blobs with random position,
+radius, and intensity, which gives the network real low frequency structure to
+latch onto while staying trivial to generate on the fly with no downloads.
 
-```
-gan-progression/
-├── src/
-│   ├── model.py        # Model architecture
-│   ├── dataset.py      # Data loading and preprocessing
-│   ├── trainer.py      # Training loop
-│   ├── evaluate.py     # Evaluation metrics
-│   └── utils.py        # Helper utilities
-├── configs/
-│   └── default.yaml    # Default configuration
-├── notebooks/
-│   └── exploration.ipynb
-├── tests/
-│   └── test_model.py
-├── requirements.txt
-└── README.md
-```
+## Notes
 
-## Results
-
-| Model | Dataset | Metric | Score |
-|-------|---------|--------|-------|
-| Baseline | Standard | Primary | - |
-| Ours | Standard | Primary | - |
-
-## Usage
-
-```bash
-# Train
-python train.py --config configs/default.yaml
-
-# Evaluate
-python evaluate.py --checkpoint checkpoints/best.pth
-
-# Export to ONNX
-python export.py --checkpoint checkpoints/best.pth
-```
-
-## References
-
-- Relevant papers and resources for gan progression
-
-## License
-
-MIT
-
-# update 4
-
-# update 6
-
-# update 12
+This repo is a teaching scaffold, not a leaderboard entry. The numbers you get
+out of it depend entirely on the run, so there are no quoted scores here. If
+you want to push it further, swap the synthetic blobs for a small built in
+dataset, widen the feature maps, and let it train for more steps.
